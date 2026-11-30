@@ -1,0 +1,28 @@
+
+Here is a recap and the key takeaways from the FSM2 to IIQ / BMW v2 Workshop, synthesizing the provided summary and the workshop minutes captured in the screenshots.
+Workshop Recap
+The workshop brought together Marc, Sébastien, Naveen, Heidi, and Michael (alongside broader modeling and technical squad context) to align on BMW v2 requirements as the organization transitions from FSM2/Garancy toward SailPoint IdentityIQ (IIQ).
+Rather than rebuilding BMW v1 feature-for-feature or forcing an immediate full cleanup of legacy structures, the team focused on defining a minimal, usable MVP adapted to SailPoint's target model while preserving essential business-critical capabilities. Key topics covered included:
+• Role & Permission Architecture: Supporting direct Business Role-to-Permission links without requiring an intermediate IT role, preserving existing Business Role–IT Role–Permission paths where practical, and retaining Common IT Role management and recertification/business justification.
+• Terminology, IDs & Validation: Renaming "Managing SOU" to "SOU" (keeping "Managing BSO" unchanged), supporting both Legacy IDs and SailPoint Technical IDs (with object/role name search support for usability), and blocking problematic characters (commas, single/double quotes, %, <, >) early at the BMW/API level.
+• SailPoint Nesting, SoD & Data Routing: Addressing SailPoint's two-layer nesting behavior and its impact on Segregation of Duties (SoD) and multi-layer assignments, routing EE-SOU mapping changes directly from the intermediate database to SEBD, and prioritizing branch macros over POM/PAM macros.
+• Open Items & Alignment: Evaluating future handling for Business Data (BD) permissions, clarifying "Active SoD" calculation and value for v2, distinguishing SailPoint vs. BMW/SEBD attributes field-by-field, and preparing the specification for technical squad handoff and CPO board escalation.
+Key Takeaways
+1. Strategic Approach & MVP Scope
+• Preserve Rather Than Rebuild: Retain useful BMW v1 functionality and business-critical modeling capabilities rather than redesigning everything from scratch or replicating BMW v1 feature-for-feature.  
+• Start Lean & Open to Implementation Format: Focus the initial release on essential functionality and minimum critical validation so the Techno Squad can begin implementation. The solution does not have to stay Excel-based; the Techno Squad may propose alternatives such as a web application.  
+• Living Specification: Stabilize the BMW v2 requirements document enough for technical squad review while maintaining it as a living, jointly owned specification.  
+2. Role Modeling, IDs, Terminology & Validation
+• Direct Business Role–Permission Mapping: Allow permissions to link directly to Business Roles without an intermediate IT role (so a missing IT role in such links is not treated as an error), while keeping the existing Business Role–IT Role–Permission model intact where applicable.  
+• Common IT Role Governance: Preserve existing Common IT Role management, business justification, and recertification workflows, and explicitly document that behavior.  
+• Dual Identifiers & Searchability: Track both Legacy IDs (historical identifiers) and SailPoint Technical IDs (unique SailPoint-generated keys). Because technical IDs are long and user-unfriendly, enable searching by Business Role and IT Role names alongside technical IDs.  
+• SOU Naming Alignment: Rename "Managing SOU" to "SOU" across BMW and SailPoint requirements while keeping "Managing BSO" unchanged.  
+• Early Character Validation: Restrict problematic characters—including commas (,), single and double quotes (', "), percent signs (%), and angle brackets (<, >)—preferably at the BMW/API validation layer before data reaches SailPoint.  
+3. SailPoint Constraints, SoD, Macros & Data Flow
+• SailPoint Multi-Layer Nesting & SoD Impact: Because SailPoint's standard behavior only registers top-assigned and bottom-resolved roles across hierarchies beyond two layers, intermediate IT role SoD rules do not trigger as expected, and multi-layer assignments/mover/retail rules face constraints that may require paid vendor customization (SailPoint Professional Services or Cognizant) and CPO board escalation. Teams are evaluating moving SoD rules to Business Role or Permission levels and reviewing active Safe Order / HPA cases.
+• Branch vs. POM/PAM Macro Priority: Prioritize branch functionality/macros over POM/PAM macros in initial phasing; modelers can temporarily rely on manual POM model downloads while PAM enhancements follow later.  
+• EE-SOU Direct Routing: Route EE-SOU mapping changes from the intermediate database directly to SEBD rather than through SailPoint, with implementation details (integrated vs. separate mechanism) to be confirmed with the Techno Squad.  
+4. Key Open Questions to Resolve
+• Business Data (BD) Permissions: Determine how BD permissions work with direct Business Role–Permission links, whether functionality stays in BMW, moves to AMW/Webapp, or is redesigned, and how exceptions, bundles, network cases, and auditability/competing "golden sources" are handled.  
+• Active SoD: Confirm how existing Active SoD calculation works, when it runs, and whether its value justifies inclusion in the first BMW v2 release.  
+• Attribute Source-of-Truth & ID Lifecycle: Clearly document field-by-field what is sent to SailPoint, stored/calculated only in BMW, or held in intermediate DBs/SEBD (especially for connection and permission attributes), and clarify technical ID generation lifecycle during initial migration.  
