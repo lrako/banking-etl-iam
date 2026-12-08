@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE sailpoint PUBLIC "sailpoint.dtd" "sailpoint.dtd">
+<sailpoint>
+
+  <Rule language="BeanShell" name="JDBC Aggregation PostIterate - Stored Procedure"
+        type="PostIterator">
+
+    <Source><![CDATA[
+
+    import java.sql.CallableStatement;
+    import sailpoint.tools.GeneralException;
+
+    String procCall = "{call MY_SCHEMA.MY_PROCEDURE(?)}";   // adjust
+    String param1   = "FULL";                               // adjust or drop
+
+    try {
+        log.info("PostIterate: calling stored procedure for app " + application.getName());
+
+        CallableStatement cs = connection.prepareCall(procCall);
+        cs.setString(1, param1);
+        cs.execute();
+        cs.close();
+
+        log.info("PostIterate: stored procedure executed successfully");
+    } catch (Exception e) {
+        log.error("PostIterate: stored procedure call failed: " + e.getMessage(), e);
+
+        // Uncomment to fail the whole aggregation if the proc call fails:
+        // throw new GeneralException(e);
+    }
+
+    return null;
+
+    ]]></Source>
+  </Rule>
+
+</sailpoint>
