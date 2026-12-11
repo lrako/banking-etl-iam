@@ -1,0 +1,48 @@
+WITH target_identity AS (
+    SELECT id, name
+    FROM spt_identity
+    WHERE name = :identity_name
+),
+identity_roles AS (
+    SELECT ti.id AS identity_id, ti.name AS identity_name, iar.bundle AS bundle_id, 'Assigned' AS role_assignment_type
+    FROM target_identity ti
+    JOIN spt_identity_assigned_roles iar
+        ON iar.identity_id = ti.id
+    UNION ALL
+    SELECT ti.id AS identity_id, ti.name AS identity_name, idr.bundle AS bundle_id, 'Detected' AS role_assignment_type
+    FROM target_identity ti
+    JOIN spt_identity_detected_roles idr
+        ON idr.identity_id = ti.id
+)
+SELECT DISTINCT
+    ir.identity_name        AS identity_name,
+    ir.role_assignment_type AS role_assignment_type,
+    role_bundle.name        AS role_name,
+    role_bundle.type        AS role_type,
+    source_role.name        AS source_role,
+    app.name                AS application_name,
+    bpr.type                AS entitlement_type,
+    bpr.attribute           AS entitlement_attribute,
+    bpr.value               AS entitlement_value,
+    bpr.display_value       AS entitlement_display_value,
+    CASE bpr.required
+        WHEN 1 THEN 'Required'
+        ELSE 'Permitted'
+    END                     AS role_path_type
+FROM identity_roles ir
+JOIN spt_bundle role_bundle
+    ON role_bundle.id = ir.bundle_id
+JOIN spt_bundle_profile_relation bpr
+    ON bpr.bundle_id = role_bundle.id
+LEFT JOIN spt_bundle source_role
+    ON source_role.id = bpr.source_bundle_id
+LEFT JOIN spt_application app
+    ON app.id = bpr.source_application
+WHERE bpr.type = 'Entitlement'
+ORDER BY
+    ir.role_assignment_type,
+    role_bundle.name,
+    source_role.name,
+    app.name,
+    bpr.attribute,
+    bpr.value;
