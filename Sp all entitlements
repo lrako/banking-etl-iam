@@ -1,3 +1,103 @@
+
+-- Optional: avoids prefixing every table with IDENTITYIQ.
+-- ALTER SESSION SET CURRENT_SCHEMA = IDENTITYIQ;
+
+WITH target_identity AS (
+    SELECT id, name
+    FROM spt_identity
+    WHERE name = :identity_name
+),
+role_edges AS (
+    SELECT bundle, child, CAST('Required'  AS VARCHAR2(20)) AS rel_type FROM spt_bundle_requirements
+    UNION ALL
+    SELECT bundle, child, CAST('Permitted' AS VARCHAR2(20)) AS rel_type FROM spt_bundle_permits
+    UNION ALL
+    SELECT bundle, child, CAST('Inherited' AS VARCHAR2(20)) AS rel_type FROM spt_bundle_children
+),
+role_tree (identity_name, assignment_type, top_role_id, bundle_id,
+           relationship, via_permit, depth, role_path) AS (
+    SELECT ti.name,
+           CAST('Assigned' AS VARCHAR2(10)),
+           iar.bundle, iar.bundle,
+           CAST('Direct' AS VARCHAR2(20)),
+           CAST('N' AS VARCHAR2(1)),
+           0,
+           CAST(b.name AS VARCHAR2(4000))
+    FROM target_identity ti
+    JOIN spt_identity_assigned_roles iar ON iar.identity_id = ti.id
+    JOIN spt_bundle b                    ON b.id = iar.bundle
+    UNION ALL
+    SELECT ti.name,
+           CAST('Detected' AS VARCHAR2(10)),
+           ib.bundle, ib.bundle,
+           CAST('Direct' AS VARCHAR2(20)),
+           CAST('N' AS VARCHAR2(1)),
+           0,
+           CAST(b.name AS VARCHAR2(4000))
+    FROM target_identity ti
+    JOIN spt_identity_bundles ib ON ib.identity_id = ti.id
+    JOIN spt_bundle b            ON b.id = ib.bundle
+    UNION ALL
+    SELECT rt.identity_name,
+           rt.assignment_type,
+           rt.top_role_id,
+           e.child,
+           e.rel_type,
+           CAST(CASE WHEN rt.via_permit = 'Y' OR e.rel_type = 'Permitted'
+                     THEN 'Y' ELSE 'N' END AS VARCHAR2(1)),
+           rt.depth + 1,
+           SUBSTR(rt.role_path || ' > ' || cb.name, 1, 4000)
+    FROM role_tree rt
+    JOIN role_edges e  ON e.bundle = rt.bundle_id
+    JOIN spt_bundle cb ON cb.id = e.child
+    WHERE rt.depth < 10
+)
+CYCLE bundle_id SET is_cycle TO 'Y' DEFAULT 'N'
+SELECT DISTINCT
+    rt.identity_name                                   AS identity_name,
+    rt.assignment_type                                 AS assignment_type,
+    top_role.name                                      AS top_role,
+    rt.role_path                                       AS role_path,
+    grant_role.name                                    AS granting_role,
+    grant_role.type                                    AS granting_role_type,
+    rt.relationship                                    AS relationship,
+    CASE rt.via_permit WHEN 'Y' THEN 'Permitted' ELSE 'Required' END AS path_type,
+    source_role.name                                   AS source_role,
+    app.name                                           AS application_name,
+    bpr.attribute                                      AS entitlement_attribute,
+    bpr.value                                          AS entitlement_value,
+    ma.display_name                                    AS entitlement_display_value
+FROM role_tree rt
+JOIN spt_bundle top_role   ON top_role.id   = rt.top_role_id
+JOIN spt_bundle grant_role ON grant_role.id = rt.bundle_id
+JOIN spt_bundle_profile_relation bpr ON bpr.bundle_id = rt.bundle_id
+LEFT JOIN spt_bundle source_role ON source_role.id = bpr.source_bundle_id
+LEFT JOIN spt_application app    ON app.id = bpr.source_application
+LEFT JOIN spt_managed_attribute ma
+       ON ma.application = bpr.source_application
+      AND ma.attribute   = bpr.attribute
+      AND ma.value       = bpr.value
+WHERE rt.is_cycle = 'N'
+  AND bpr.type = 'Entitlement'
+  AND NOT EXISTS (
+      SELECT 1
+      FROM spt_bundle_profile_relation bpr2
+      WHERE bpr2.hash      = bpr.hash
+        AND bpr2.bundle_id = bpr.bundle_id
+        AND (bpr2.source_bundle_id = bpr.source_bundle_id
+             OR (bpr2.source_bundle_id IS NULL AND bpr.source_bundle_id IS NULL))
+        AND bpr2.created > bpr.created
+  )
+ORDER BY assignment_type, top_role, role_path,
+         application_name, entitlement_attribute, entitlement_value;
+
+
+
+
+
+
+
+
 WITH target_identity AS (
     SELECT id, name
     FROM spt_identity
