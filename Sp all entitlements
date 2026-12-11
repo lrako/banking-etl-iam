@@ -1,3 +1,5 @@
+ ALTER SESSION SET CURRENT_SCHEMA = 
+
 WITH target_identity AS (
     SELECT id, name
     FROM spt_identity
@@ -51,9 +53,9 @@ role_tree (identity_name, assignment_type, top_role_id, bundle_id,
     WHERE rt.depth < 10
 )
 CYCLE bundle_id SET is_cycle TO 'Y' DEFAULT 'N',
--- Every role in the tree, including intermediate ITRs without profiles
 roles_out AS (
-    SELECT rt.identity_name,
+    SELECT rt.bundle_id,
+           rt.identity_name,
            rt.assignment_type,
            top_role.name  AS top_role,
            rt.role_path,
@@ -66,23 +68,35 @@ roles_out AS (
     JOIN spt_bundle top_role ON top_role.id = rt.top_role_id
     WHERE rt.is_cycle = 'N'
 ),
--- What the Entitlements tab shows
 ents AS (
-    SELECT ti.name                AS identity_name,
-           app.name               AS application_name,
-           ie.native_identity     AS account_name,
-           ie.name                AS entitlement_attribute,
-           ie.value               AS entitlement_value,
-           ie.display_name        AS entitlement_display_value,
-           ie.granted_by_role,
-           ',' || REPLACE(ie.source_assigned_roles, ', ', ',') || ',' AS src_assigned,
-           ',' || REPLACE(ie.source_detected_roles, ', ', ',') || ',' AS src_detected
+    SELECT ie.id               AS ent_id,
+           ti.name             AS identity_name,
+           ie.application      AS application_id,
+           app.name            AS application_name,
+           ie.native_identity  AS account_name,
+           ie.name             AS entitlement_attribute,
+           ie.value            AS entitlement_value,
+           ie.display_name     AS entitlement_display_value,
+           ie.granted_by_role
     FROM target_identity ti
     JOIN spt_identity_entitlement ie ON ie.identity_id = ti.id
     LEFT JOIN spt_application app    ON app.id = ie.application
     WHERE ie.name NOT IN ('assignedRoles', 'detectedRoles')
+),
+-- Link each entitlement to every role in the tree whose profile grants it
+ent_role_links AS (
+    SELECT e.ent_id,
+           r.assignment_type, r.top_role, r.role_path, r.role_name,
+           r.role_type, r.relationship, r.path_type
+    FROM ents e
+    JOIN spt_profile p  ON p.application = e.application_id
+    JOIN roles_out r    ON r.bundle_id   = p.bundle_id
+    JOIN spt_profile_constraints pc ON pc.profile = p.id
+    WHERE INSTR(pc.elt, '"' || e.entitlement_attribute || '"') > 0
+      AND (   INSTR(pc.elt, '>' || e.entitlement_value || '<') > 0
+           OR INSTR(pc.elt, '"' || e.entitlement_value || '"') > 0 )
 )
--- Part 1: all roles
+-- Part 1: all roles (incl. intermediate ITRs without profiles)
 SELECT DISTINCT
     CAST('ROLE' AS VARCHAR2(11))   AS record_type,
     r.identity_name,
@@ -101,282 +115,28 @@ SELECT DISTINCT
     CAST(NULL AS VARCHAR2(20))     AS granted_by
 FROM roles_out r
 UNION ALL
--- Part 2: all entitlements, linked to the granting role where known
+-- Part 2: all entitlements, with granting role path where found
 SELECT DISTINCT
     'ENTITLEMENT',
     e.identity_name,
-    r.assignment_type,
-    r.top_role,
-    r.role_path,
-    r.role_name,
-    r.role_type,
-    r.relationship,
-    r.path_type,
+    l.assignment_type,
+    l.top_role,
+    l.role_path,
+    l.role_name,
+    l.role_type,
+    l.relationship,
+    l.path_type,
     e.application_name,
     e.account_name,
     e.entitlement_attribute,
     e.entitlement_value,
     e.entitlement_display_value,
     CASE
-        WHEN r.role_name IS NOT NULL THEN 'Role'
+        WHEN l.role_name IS NOT NULL THEN 'Role'
         WHEN e.granted_by_role = 1   THEN 'Role (unresolved)'
         ELSE 'Additional'
     END
 FROM ents e
-LEFT JOIN roles_out r
-       ON INSTR(e.src_assigned, ',' || r.role_name || ',') > 0
-       OR INSTR(e.src_detected, ',' || r.role_name || ',') > 0
+LEFT JOIN ent_role_links l ON l.ent_id = e.ent_id
 ORDER BY record_type DESC, top_role, role_path,
          application_name, entitlement_attribute, entitlement_value;
-
-
-
-
-
-
-
-******************
-WITH target_identity AS (
-    SELECT id, name
-    FROM spt_identity
-    WHERE name = :identity_name
-),
--- Non-recursive: assigned + detected roles unioned here
-identity_roles AS (
-    SELECT ti.name                          AS identity_name,
-           CAST('Assigned' AS VARCHAR2(10)) AS assignment_type,
-           iar.bundle                       AS bundle_id
-    FROM target_identity ti
-    JOIN spt_identity_assigned_roles iar ON iar.identity_id = ti.id
-    UNION ALL
-    SELECT ti.name,
-           CAST('Detected' AS VARCHAR2(10)),
-           ib.bundle
-    FROM target_identity ti
-    JOIN spt_identity_bundles ib ON ib.identity_id = ti.id
-),
-role_edges AS (
-    SELECT bundle, child, CAST('Required'  AS VARCHAR2(20)) AS rel_type FROM spt_bundle_requirements
-    UNION ALL
-    SELECT bundle, child, CAST('Permitted' AS VARCHAR2(20)) AS rel_type FROM spt_bundle_permits
-    UNION ALL
-    SELECT bundle, child, CAST('Inherited' AS VARCHAR2(20)) AS rel_type FROM spt_bundle_children
-),
-role_tree (identity_name, assignment_type, top_role_id, bundle_id,
-           relationship, via_permit, depth, role_path) AS (
-    -- Branch 1: single anchor
-    SELECT ir.identity_name,
-           ir.assignment_type,
-           ir.bundle_id,
-           ir.bundle_id,
-           CAST('Direct' AS VARCHAR2(20)),
-           CAST('N' AS VARCHAR2(1)),
-           0,
-           CAST(b.name AS VARCHAR2(4000))
-    FROM identity_roles ir
-    JOIN spt_bundle b ON b.id = ir.bundle_id
-    UNION ALL
-    -- Branch 2: recursive member
-    SELECT rt.identity_name,
-           rt.assignment_type,
-           rt.top_role_id,
-           e.child,
-           e.rel_type,
-           CAST(CASE WHEN rt.via_permit = 'Y' OR e.rel_type = 'Permitted'
-                     THEN 'Y' ELSE 'N' END AS VARCHAR2(1)),
-           rt.depth + 1,
-           SUBSTR(rt.role_path || ' > ' || cb.name, 1, 4000)
-    FROM role_tree rt
-    JOIN role_edges e  ON e.bundle = rt.bundle_id
-    JOIN spt_bundle cb ON cb.id = e.child
-    WHERE rt.depth < 10
-)
-CYCLE bundle_id SET is_cycle TO 'Y' DEFAULT 'N'
-SELECT DISTINCT
-    rt.identity_name                                   AS identity_name,
-    rt.assignment_type                                 AS assignment_type,
-    top_role.name                                      AS top_role,
-    rt.role_path                                       AS role_path,
-    grant_role.name                                    AS granting_role,
-    grant_role.type                                    AS granting_role_type,
-    rt.relationship                                    AS relationship,
-    CASE rt.via_permit WHEN 'Y' THEN 'Permitted' ELSE 'Required' END AS path_type,
-    source_role.name                                   AS source_role,
-    app.name                                           AS application_name,
-    bpr.attribute                                      AS entitlement_attribute,
-    bpr.value                                          AS entitlement_value,
-    ma.display_name                                    AS entitlement_display_value
-FROM role_tree rt
-JOIN spt_bundle top_role   ON top_role.id   = rt.top_role_id
-JOIN spt_bundle grant_role ON grant_role.id = rt.bundle_id
-JOIN spt_bundle_profile_relation bpr ON bpr.bundle_id = rt.bundle_id
-LEFT JOIN spt_bundle source_role ON source_role.id = bpr.source_bundle_id
-LEFT JOIN spt_application app    ON app.id = bpr.source_application
-LEFT JOIN spt_managed_attribute ma
-       ON ma.application = bpr.source_application
-      AND ma.attribute   = bpr.attribute
-      AND ma.value       = bpr.value
-WHERE rt.is_cycle = 'N'
-  AND bpr.type = 'Entitlement'
-  AND NOT EXISTS (
-      SELECT 1
-      FROM spt_bundle_profile_relation bpr2
-      WHERE bpr2.hash      = bpr.hash
-        AND bpr2.bundle_id = bpr.bundle_id
-        AND (bpr2.source_bundle_id = bpr.source_bundle_id
-             OR (bpr2.source_bundle_id IS NULL AND bpr.source_bundle_id IS NULL))
-        AND bpr2.created > bpr.created
-  )
-ORDER BY assignment_type, top_role, role_path,
-         application_name, entitlement_attribute, entitlement_value;
-
-
-
-
--- Optional: avoids prefixing every table with IDENTITYIQ.
--- ALTER SESSION SET CURRENT_SCHEMA = IDENTITYIQ;
-
-WITH target_identity AS (
-    SELECT id, name
-    FROM spt_identity
-    WHERE name = :identity_name
-),
-role_edges AS (
-    SELECT bundle, child, CAST('Required'  AS VARCHAR2(20)) AS rel_type FROM spt_bundle_requirements
-    UNION ALL
-    SELECT bundle, child, CAST('Permitted' AS VARCHAR2(20)) AS rel_type FROM spt_bundle_permits
-    UNION ALL
-    SELECT bundle, child, CAST('Inherited' AS VARCHAR2(20)) AS rel_type FROM spt_bundle_children
-),
-role_tree (identity_name, assignment_type, top_role_id, bundle_id,
-           relationship, via_permit, depth, role_path) AS (
-    SELECT ti.name,
-           CAST('Assigned' AS VARCHAR2(10)),
-           iar.bundle, iar.bundle,
-           CAST('Direct' AS VARCHAR2(20)),
-           CAST('N' AS VARCHAR2(1)),
-           0,
-           CAST(b.name AS VARCHAR2(4000))
-    FROM target_identity ti
-    JOIN spt_identity_assigned_roles iar ON iar.identity_id = ti.id
-    JOIN spt_bundle b                    ON b.id = iar.bundle
-    UNION ALL
-    SELECT ti.name,
-           CAST('Detected' AS VARCHAR2(10)),
-           ib.bundle, ib.bundle,
-           CAST('Direct' AS VARCHAR2(20)),
-           CAST('N' AS VARCHAR2(1)),
-           0,
-           CAST(b.name AS VARCHAR2(4000))
-    FROM target_identity ti
-    JOIN spt_identity_bundles ib ON ib.identity_id = ti.id
-    JOIN spt_bundle b            ON b.id = ib.bundle
-    UNION ALL
-    SELECT rt.identity_name,
-           rt.assignment_type,
-           rt.top_role_id,
-           e.child,
-           e.rel_type,
-           CAST(CASE WHEN rt.via_permit = 'Y' OR e.rel_type = 'Permitted'
-                     THEN 'Y' ELSE 'N' END AS VARCHAR2(1)),
-           rt.depth + 1,
-           SUBSTR(rt.role_path || ' > ' || cb.name, 1, 4000)
-    FROM role_tree rt
-    JOIN role_edges e  ON e.bundle = rt.bundle_id
-    JOIN spt_bundle cb ON cb.id = e.child
-    WHERE rt.depth < 10
-)
-CYCLE bundle_id SET is_cycle TO 'Y' DEFAULT 'N'
-SELECT DISTINCT
-    rt.identity_name                                   AS identity_name,
-    rt.assignment_type                                 AS assignment_type,
-    top_role.name                                      AS top_role,
-    rt.role_path                                       AS role_path,
-    grant_role.name                                    AS granting_role,
-    grant_role.type                                    AS granting_role_type,
-    rt.relationship                                    AS relationship,
-    CASE rt.via_permit WHEN 'Y' THEN 'Permitted' ELSE 'Required' END AS path_type,
-    source_role.name                                   AS source_role,
-    app.name                                           AS application_name,
-    bpr.attribute                                      AS entitlement_attribute,
-    bpr.value                                          AS entitlement_value,
-    ma.display_name                                    AS entitlement_display_value
-FROM role_tree rt
-JOIN spt_bundle top_role   ON top_role.id   = rt.top_role_id
-JOIN spt_bundle grant_role ON grant_role.id = rt.bundle_id
-JOIN spt_bundle_profile_relation bpr ON bpr.bundle_id = rt.bundle_id
-LEFT JOIN spt_bundle source_role ON source_role.id = bpr.source_bundle_id
-LEFT JOIN spt_application app    ON app.id = bpr.source_application
-LEFT JOIN spt_managed_attribute ma
-       ON ma.application = bpr.source_application
-      AND ma.attribute   = bpr.attribute
-      AND ma.value       = bpr.value
-WHERE rt.is_cycle = 'N'
-  AND bpr.type = 'Entitlement'
-  AND NOT EXISTS (
-      SELECT 1
-      FROM spt_bundle_profile_relation bpr2
-      WHERE bpr2.hash      = bpr.hash
-        AND bpr2.bundle_id = bpr.bundle_id
-        AND (bpr2.source_bundle_id = bpr.source_bundle_id
-             OR (bpr2.source_bundle_id IS NULL AND bpr.source_bundle_id IS NULL))
-        AND bpr2.created > bpr.created
-  )
-ORDER BY assignment_type, top_role, role_path,
-         application_name, entitlement_attribute, entitlement_value;
-
-
-
-
-
-
-
-
-WITH target_identity AS (
-    SELECT id, name
-    FROM spt_identity
-    WHERE name = :identity_name
-),
-identity_roles AS (
-    SELECT ti.id AS identity_id, ti.name AS identity_name, iar.bundle AS bundle_id, 'Assigned' AS role_assignment_type
-    FROM target_identity ti
-    JOIN spt_identity_assigned_roles iar
-        ON iar.identity_id = ti.id
-    UNION ALL
-    SELECT ti.id AS identity_id, ti.name AS identity_name, idr.bundle AS bundle_id, 'Detected' AS role_assignment_type
-    FROM target_identity ti
-    JOIN spt_identity_detected_roles idr
-        ON idr.identity_id = ti.id
-)
-SELECT DISTINCT
-    ir.identity_name        AS identity_name,
-    ir.role_assignment_type AS role_assignment_type,
-    role_bundle.name        AS role_name,
-    role_bundle.type        AS role_type,
-    source_role.name        AS source_role,
-    app.name                AS application_name,
-    bpr.type                AS entitlement_type,
-    bpr.attribute           AS entitlement_attribute,
-    bpr.value               AS entitlement_value,
-    bpr.display_value       AS entitlement_display_value,
-    CASE bpr.required
-        WHEN 1 THEN 'Required'
-        ELSE 'Permitted'
-    END                     AS role_path_type
-FROM identity_roles ir
-JOIN spt_bundle role_bundle
-    ON role_bundle.id = ir.bundle_id
-JOIN spt_bundle_profile_relation bpr
-    ON bpr.bundle_id = role_bundle.id
-LEFT JOIN spt_bundle source_role
-    ON source_role.id = bpr.source_bundle_id
-LEFT JOIN spt_application app
-    ON app.id = bpr.source_application
-WHERE bpr.type = 'Entitlement'
-ORDER BY
-    ir.role_assignment_type,
-    role_bundle.name,
-    source_role.name,
-    app.name,
-    bpr.attribute,
-    bpr.value;
