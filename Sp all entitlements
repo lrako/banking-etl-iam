@@ -1,4 +1,3 @@
-Alter session set Current_schema =identityiq
 
 WITH target_identity AS (
     SELECT id, name
@@ -87,8 +86,12 @@ WHERE rt.is_cycle = 'N'
       FROM spt_bundle_profile_relation bpr2
       WHERE bpr2.hash      = bpr.hash
         AND bpr2.bundle_id = bpr.bundle_id
-        AND (bpr2.source_bund​​​​​​​​​​​​​​​​
-
+        AND (bpr2.source_bundle_id = bpr.source_bundle_id
+             OR (bpr2.source_bundle_id IS NULL AND bpr.source_bundle_id IS NULL))
+        AND bpr2.created > bpr.created
+  )
+ORDER BY assignment_type, top_role, role_path,
+         application_name, entitlement_attribute, entitlement_value;
 
 
 
